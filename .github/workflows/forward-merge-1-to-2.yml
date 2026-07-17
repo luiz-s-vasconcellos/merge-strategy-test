@@ -29,7 +29,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          # Necessário histórico completo para o merge funcionar corretamente
+          # Faz checkout direto na branch alvo (22.x.x) para garantir que
+          # o HEAD local está correto antes do merge.
+          ref: ${{ env.TARGET_BRANCH }}
           fetch-depth: 0
 
       - name: Configure git
@@ -42,9 +44,12 @@ jobs:
         run: |
           set -e
 
-          git fetch origin "$SOURCE_BRANCH" "$TARGET_BRANCH"
+          # Garante que ambas as refs remotas estão atualizadas
+          git fetch origin "$SOURCE_BRANCH"
+          git fetch origin "$TARGET_BRANCH"
 
-          git checkout "$TARGET_BRANCH"
+          # Reseta a branch local para a ponta exata do remoto
+          git reset --hard "origin/$TARGET_BRANCH"
 
           # Tenta o merge sem commitar automaticamente para inspecionar conflitos
           if git merge --no-ff --no-commit "origin/$SOURCE_BRANCH"; then
