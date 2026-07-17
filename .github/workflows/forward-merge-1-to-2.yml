@@ -1,0 +1,96 @@
+name: Forward Merge 1.x.x → 2.x.x
+
+# Mantém a branch de compatibilidade 2.x.x sempre atualizada com tudo
+# que entra na branch ativa master.
+#
+# Fluxo:
+#   - A cada push na master, tenta fazer o merge em 2.x.x.
+#   - Sem conflito: faz o merge e o push direto (nenhuma ação manual).
+#   - Com conflito: abre um PR "master -> 2.x.x" para resolução manual.
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+env:
+  SOURCE_BRANCH: master
+  TARGET_BRANCH: 2.x.x
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  forward-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # Necessário histórico completo para o merge funcionar corretamente
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Attempt forward merge
+        id: merge
+        run: |
+          set -e
+
+          git fetch origin "$SOURCE_BRANCH" "$TARGET_BRANCH"
+
+          git checkout "$TARGET_BRANCH"
+
+          # Tenta o merge sem commitar automaticamente para inspecionar conflitos
+          if git merge --no-ff --no-commit "origin/$SOURCE_BRANCH"; then
+            # Se não houver nada para mergear, o índice fica limpo
+            if git diff --cached --quiet; then
+              echo "Nada novo para mergear. Branches já sincronizadas."
+              echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+              git merge --abort || true
+            else
+              git commit -m "chore: forward-merge $SOURCE_BRANCH into $TARGET_BRANCH"
+              git push origin "$TARGET_BRANCH"
+              echo "Forward-merge concluído com sucesso."
+              echo "status=merged" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Conflitos detectados. Abortando merge automático para abrir PR."
+            git merge --abort
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create PR on conflict
+        if: steps.merge.outputs.status == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+
+          # Evita criar PRs duplicados: só cria se ainda não existir um aberto
+          EXISTING=$(gh pr list \
+            --base "$TARGET_BRANCH" \
+            --head "$SOURCE_BRANCH" \
+            --state open \
+            --json number \
+            --jq 'length')
+
+          if [ "$EXISTING" -gt 0 ]; then
+            echo "Já existe um PR de forward-merge aberto. Nada a fazer."
+            exit 0
+          fi
+
+          gh pr create \
+            --base "$TARGET_BRANCH" \
+            --head "$SOURCE_BRANCH" \
+            --title "chore: forward-merge $SOURCE_BRANCH into $TARGET_BRANCH" \
+            --body "Merge automático de \`$SOURCE_BRANCH\` para \`$TARGET_BRANCH\` gerou conflitos e precisa de resolução manual.
+
+          Normalmente os conflitos se restringem a \`CHANGELOG.md\` e \`package.json\` (versões do Angular).
+
+          > PR aberto automaticamente pelo workflow \`forward-merge-1-to-2\`."
